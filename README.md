@@ -3,7 +3,7 @@
 Claude Code 상태줄 스크립트 (Windows, PowerShell 5.1).
 
 ```
-폴더 OneDrive - Eisai | 모델 Opus 5.5 (xhigh) | ⣿⣿⣿⣿⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀ 30% | CPU ⣿⣀⣀⣀⣀ 9% | 메모리 ⣿⣀⣀⣀⣀ 28% 36/127G
+폴더 my-project | 모델 Opus 5.5 (xhigh) | ⣿⣿⣿⣿⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀ 30% | CPU ⣿⣀⣀⣀⣀ 9% | 메모리 ⣿⣀⣀⣀⣀ 28% 36/127G
 ```
 
 | 항목 | 내용 |
