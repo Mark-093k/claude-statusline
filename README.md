@@ -49,7 +49,7 @@ powershell -NoProfile -ExecutionPolicy Bypass -File .\install.ps1
 - 처음 실행할 때 CPU/메모리를 읽는 작은 DLL을 `%LOCALAPPDATA%\claude-statusline\`에 컴파일해 두고 재사용합니다. 직전 CPU 측정값도 같은 폴더의 `cpu.txt`에 저장합니다.
 - WMI 대신 Windows API를 씁니다. WMI는 PC가 쉬다가 처음 부르면 몇 초씩 걸릴 때가 있어서입니다.
 - 한 번 그리는 데 약 0.4~0.5초 걸립니다.
-- `statusline.ps1`은 ASCII로만 씁니다. PowerShell 5.1은 BOM 없는 파일을 ANSI로 읽기 때문에, 한글 라벨은 코드 포인트로 만듭니다.
+- PowerShell 5.1은 BOM 없는 파일을 ANSI로 읽습니다. 그래서 `statusline.ps1`의 한글 라벨은 문자열로 쓰지 않고 코드 포인트로 만듭니다. 한글은 주석에만 있습니다.
 
 ## 되돌리기
 
