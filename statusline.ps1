@@ -6,10 +6,23 @@ try { $j = $raw | ConvertFrom-Json } catch { exit 0 }
 
 # Korean labels built from code points so the file stays ASCII (PowerShell 5.1 reads BOM-less files as ANSI)
 function Get-Str([int[]]$cps) { -join ($cps | ForEach-Object { [char]$_ }) }
-$L_folder  = Get-Str 0xD3F4,0xB354                 # 폴더
-$L_model   = Get-Str 0xBAA8,0xB378                 # 모델
-$L_ctx     = Get-Str 0xCEE8,0xD14D,0xC2A4,0xD2B8   # 컨텍스트
-$L_branch  = Get-Str 0xBE0C,0xB79C,0xCE58          # 브랜치
+# Keep this file pure ASCII, comments included: read as CP949, the UTF-8 bytes of a Korean comment
+# can swallow the line break, turning the next line into part of the comment.
+$L_folder  = Get-Str 0xD3F4,0xB354                 # "folder"
+$L_model   = Get-Str 0xBAA8,0xB378                 # "model"
+$L_ctx     = Get-Str 0xCEE8,0xD14D,0xC2A4,0xD2B8   # "context"
+$L_branch  = Get-Str 0xBE0C,0xB79C,0xCE58          # "branch"
+$L_compact = Get-Str 0xC555,0xCD95                 # "compaction"
+$L_times   = Get-Str 0xD68C                        # counter suffix ("times")
+
+$statDir = Join-Path $env:LOCALAPPDATA 'claude-statusline'
+
+# Short token count: 987, 112k, 1M
+function Format-Tokens([double]$n) {
+    if ($n -ge 1e6) { return ('{0:0.#}M' -f ($n / 1e6)) }
+    if ($n -ge 1e3) { return ('{0:0}k' -f ($n / 1e3)) }
+    return ('{0:0}' -f $n)
+}
 
 $e = [char]27
 # Unified gray palette (truecolor) - readable on light and dark themes
@@ -57,11 +70,104 @@ $BAR_FULL = [string][char]0x28FF   # braille full (8 dots)
 $BAR_EMPTY = [string][char]0x28C0  # braille bottom two dots
 $BAR_WIDTH = 15
 $cw = $j.context_window
+
+# Per-session state kept between drawings in session\<session_id>.txt:
+# "<auto-compact window low> <window high> <transcript bytes scanned> <compactions>"
+$state = [double[]](0, 0, 0, 0)
+$stateFile = $null
+$sid = ([string]$j.session_id) -replace '[^\w-]', ''
+if ($sid) {
+    $stateFile = Join-Path $statDir "session\$sid.txt"
+    if (Test-Path -LiteralPath $stateFile) {
+        $v = @((Get-Content -LiteralPath $stateFile -Raw) -split '\s+' | Where-Object { $_ } | ForEach-Object { [double]$_ })
+        if ($v.Count -ge 4) { $state = [double[]]$v[0..3] }
+    }
+}
+$stateWas = $state -join ' '
+
 if ($null -ne $cw -and $null -ne $cw.used_percentage) {
     $p = [math]::Max(0, [math]::Min(100, [double]$cw.used_percentage))
     $filled = [int][math]::Round($p / 100 * $BAR_WIDTH)
     $bar = "$ORANGE$($BAR_FULL * $filled)$R$e[2m$ORANGE$($BAR_EMPTY * ($BAR_WIDTH - $filled))$R"
-    $parts += ("$bar $ORANGE{0:N0}%$R" -f $p)
+    $seg = "$bar $ORANGE{0:N0}%$R" -f $p
+
+    # Tokens in context / auto-compact window. Since Claude Code 2.1.336 used_percentage is
+    # total_input_tokens as a share of the auto-compact window (context_window_size when auto-compact
+    # is off), and the window itself is not in the input: work it out from the two, narrowing it over
+    # the session's drawings. A new window (/autocompact, or raised after a summary) starts it again.
+    $tok = [double]$cw.total_input_tokens
+    if ($tok -le 0 -and $cw.current_usage) {
+        $u = $cw.current_usage
+        $tok = [double]$u.input_tokens + [double]$u.cache_creation_input_tokens + [double]$u.cache_read_input_tokens
+    }
+    $P = [double]$cw.used_percentage
+    if ($tok -gt 0 -and $P -ge 1 -and $P -le 95) {
+        # The percentage is rounded to a whole number: the window is within these bounds
+        $lo = $tok * 100 / ($P + 0.5)
+        $hi = $tok * 100 / ($P - 0.5)
+        if ([double]$cw.context_window_size -gt 0) { $hi = [math]::Min($hi, [double]$cw.context_window_size) }
+        if ($state[1] -gt 0 -and [math]::Max($lo, $state[0]) -le [math]::Min($hi, $state[1])) {
+            $lo = [math]::Max($lo, $state[0]); $hi = [math]::Min($hi, $state[1])
+        }
+        $state[0] = [math]::Floor($lo); $state[1] = [math]::Ceiling($hi)
+    }
+    if ($tok -gt 0) {
+        $seg += " $ORANGE$(Format-Tokens $tok)$R"
+        if ($state[1] -gt 0) {
+            # Show the roundest size within the bounds (auto is 400k on 1M models; settings are round numbers)
+            $lo = $state[0]; $hi = $state[1]; $mid = [math]::Sqrt($lo * $hi); $win = $mid
+            foreach ($step in 100000, 50000, 10000, 1000) {
+                $a = [math]::Ceiling($lo / $step) * $step; $b = [math]::Floor($hi / $step) * $step
+                if ($a -le $b) { $win = [math]::Min($b, [math]::Max($a, [math]::Round($mid / $step) * $step)); break }
+            }
+            $seg += "$DIM/$R$ORANGE$(Format-Tokens $win)$R"
+        }
+    }
+    $parts += $seg
+}
+
+# Compactions in this session: compact_boundary entries in the transcript. Only the bytes added
+# since the last drawing are read, in chunks; the last 64 bytes of each read are read again next
+# time, so an entry still being written is not missed or counted twice.
+$tp = [string]$j.transcript_path
+if ($stateFile -and $tp -and (Test-Path -LiteralPath $tp)) {
+    try {
+        $fs = [IO.File]::Open($tp, [IO.FileMode]::Open, [IO.FileAccess]::Read, [IO.FileShare]'ReadWrite, Delete')
+        try {
+            $off = [long]$state[2]; $count = [int]$state[3]
+            if ($fs.Length -lt $off) { $off = 0; $count = 0 }   # transcript was rewritten: count again
+            $CHUNK = 8MB; $buf = $null
+            for ($i = 0; $i -lt 16 -and $fs.Length - $off -gt 64; $i++) {
+                $want = [int][math]::Min($CHUNK, $fs.Length - $off)
+                if ($null -eq $buf -or $buf.Length -lt $want) { $buf = New-Object byte[] $want }
+                [void]$fs.Seek($off, [IO.SeekOrigin]::Begin)
+                $got = 0
+                while ($got -lt $want) {   # (not $r: PowerShell names ignore case, and $R is the color reset)
+                    $nRead = $fs.Read($buf, $got, $want - $got); if ($nRead -le 0) { break }; $got += $nRead
+                }
+                $cut = $got - 64
+                if ($cut -le 0) { break }
+                $s = [Text.Encoding]::ASCII.GetString($buf, 0, $got)   # one char per byte: match index = byte offset
+                foreach ($m in [regex]::Matches($s, '"subtype":"compact_boundary"')) { if ($m.Index -lt $cut) { $count++ } }
+                $off += $cut
+            }
+            $state[2] = $off; $state[3] = $count
+        } finally { $fs.Dispose() }
+        $parts += "$DIM$L_compact$R $ORANGE$($state[3])$L_times$R"
+    } catch { }
+}
+
+if ($stateFile -and ($state -join ' ') -ne $stateWas) {
+    try {
+        $sessDir = Split-Path $stateFile
+        if (-not (Test-Path -LiteralPath $stateFile)) {
+            New-Item -ItemType Directory -Force $sessDir | Out-Null
+            # New session: drop state files of sessions untouched for 30 days
+            Get-ChildItem -LiteralPath $sessDir -Filter *.txt | Where-Object { $_.LastWriteTime -lt (Get-Date).AddDays(-30) } |
+                Remove-Item -ErrorAction SilentlyContinue
+        }
+        Set-Content -LiteralPath $stateFile -Encoding ASCII -Value ($state -join ' ')
+    } catch { }
 }
 
 if ($dir -and (Get-Command git -ErrorAction SilentlyContinue)) {
@@ -80,7 +186,6 @@ if ($dir -and (Get-Command git -ErrorAction SilentlyContinue)) {
 $L_mem = Get-Str 0xBA54,0xBAA8,0xB9AC              # Korean for "memory"
 $SYS_W = 5                                          # gauge cells
 try {
-    $statDir = Join-Path $env:LOCALAPPDATA 'claude-statusline'
     $statDll = Join-Path $statDir 'SysStat.dll'
     if (-not ('ClaudeSysStat' -as [type])) {
         if (-not (Test-Path $statDll)) {
