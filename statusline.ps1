@@ -66,6 +66,8 @@ if ($j.model.display_name) {
 
 # Context usage segment: gray braille gauge bar + percentage
 $ORANGE = "$e[38;2;124;127;147m"   # gray #7C7F93 (gauge)
+$WARN = "$e[38;2;254;100;11m"      # orange    #FE640B: CPU/memory over 50%
+$HOT  = "$e[38;2;242;139;130m"     # light red #F28B82: CPU/memory over 70%, context from 70%
 $BAR_FULL = [string][char]0x28FF   # braille full (8 dots)
 $BAR_EMPTY = [string][char]0x28C0  # braille bottom two dots
 $BAR_WIDTH = 15
@@ -88,8 +90,10 @@ $stateWas = $state -join ' '
 if ($null -ne $cw -and $null -ne $cw.used_percentage) {
     $p = [math]::Max(0, [math]::Min(100, [double]$cw.used_percentage))
     $filled = [int][math]::Round($p / 100 * $BAR_WIDTH)
-    $bar = "$ORANGE$($BAR_FULL * $filled)$R$e[2m$ORANGE$($BAR_EMPTY * ($BAR_WIDTH - $filled))$R"
-    $seg = "$bar $ORANGE{0:N0}%$R" -f $p
+    # From 70% (of the auto-compact window) the filled cells, the percentage and the token count turn light red
+    $cc = if ($p -ge 70) { $HOT } else { $ORANGE }
+    $bar = "$cc$($BAR_FULL * $filled)$R$e[2m$ORANGE$($BAR_EMPTY * ($BAR_WIDTH - $filled))$R"
+    $seg = "$bar $cc{0:N0}%$R" -f $p
 
     # Tokens in context / auto-compact window. Since Claude Code 2.1.336 used_percentage is
     # total_input_tokens as a share of the auto-compact window (context_window_size when auto-compact
@@ -112,7 +116,7 @@ if ($null -ne $cw -and $null -ne $cw.used_percentage) {
         $state[0] = [math]::Floor($lo); $state[1] = [math]::Ceiling($hi)
     }
     if ($tok -gt 0) {
-        $seg += " $ORANGE$(Format-Tokens $tok)$R"
+        $seg += " $cc$(Format-Tokens $tok)$R"
         if ($state[1] -gt 0) {
             # Show the roundest size within the bounds (auto is 400k on 1M models; settings are round numbers)
             $lo = $state[0]; $hi = $state[1]; $mid = [math]::Sqrt($lo * $hi); $win = $mid
@@ -230,8 +234,6 @@ public static class ClaudeSysStat {
 
     $m = [ClaudeSysStat]::Memory()                       # total, available (bytes)
     $memPct = 100 * ($m[0] - $m[1]) / $m[0]
-    $WARN = "$e[38;2;254;100;11m"                        # orange    #FE640B: over 50%
-    $HOT  = "$e[38;2;242;139;130m"                       # light red #F28B82: over 70%
     # Gauge + percentage; filled cells and the number turn orange over 50% and light red over 70%
     $gauge = {
         param([double]$p)
