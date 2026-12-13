@@ -1,5 +1,7 @@
 [Console]::OutputEncoding = New-Object System.Text.UTF8Encoding $false
-$raw = [Console]::In.ReadToEnd()
+# Read stdin as UTF-8 bytes: [Console]::In decodes with the OEM code page (CP949 on Korean Windows),
+# which garbles Korean text such as session_name and can swallow a closing quote, breaking the JSON
+$raw = (New-Object System.IO.StreamReader([Console]::OpenStandardInput(), (New-Object System.Text.UTF8Encoding $false))).ReadToEnd()
 try { $j = $raw | ConvertFrom-Json } catch { exit 0 }
 
 # Korean labels built from code points so the file stays ASCII (PowerShell 5.1 reads BOM-less files as ANSI)
