@@ -248,4 +248,52 @@ public static class ClaudeSysStat {
     $parts += "$DIM$L_mem$R $(& $gauge $memPct) $DIM$memGb$R"
 } catch { }
 
-[Console]::Out.Write(($parts -join " $DIM|$R "))
+# Usage for the Herdr tab bar widget, in ~/.claude/usage-capture.txt:
+# "<epoch> <5h %> <5h reset> <7d %> <7d reset>", "-" when absent. Written only after a new response in
+# this session, so the timed redraws of an idle session do not overwrite newer values from another one.
+try {
+    $rl = $j.rate_limits
+    if ($sid -and $rl -and ($null -ne $rl.five_hour.used_percentage -or $null -ne $rl.seven_day.used_percentage)) {
+        $vals = (@($rl.five_hour.used_percentage, $rl.five_hour.resets_at, $rl.seven_day.used_percentage, $rl.seven_day.resets_at) |
+            ForEach-Object { if ($null -eq $_) { '-' } else { [string][long][math]::Round([double]$_) } }) -join ' '
+        $sig = "$vals $($j.cost.total_api_duration_ms)"
+        $sigFile = Join-Path $statDir "session\$sid.usage.txt"
+        $sigWas = if (Test-Path -LiteralPath $sigFile) { [IO.File]::ReadAllText($sigFile) } else { '' }
+        if ($sig -ne $sigWas) {
+            New-Item -ItemType Directory -Force (Split-Path $sigFile) | Out-Null
+            $epoch = [DateTimeOffset]::UtcNow.ToUnixTimeSeconds()
+            [IO.File]::WriteAllText((Join-Path $HOME '.claude\usage-capture.txt'), "$epoch $vals`n")
+            [IO.File]::WriteAllText($sigFile, $sig)
+        }
+    }
+} catch { }
+
+# Second line with the weekly usage and its reset time.
+# Absent until the first response of a session, when Claude Code starts sending rate_limits.
+$weekLine = ''
+try {
+    $wk = $j.rate_limits.seven_day
+    if ($wk -and $null -ne $wk.used_percentage) {
+        $p = [math]::Max(0, [math]::Min(100, [double]$wk.used_percentage))
+        $resetAt = $null
+        if ($wk.resets_at) {
+            $resetAt = [DateTimeOffset]::FromUnixTimeSeconds([long]$wk.resets_at).ToLocalTime()
+            if ($resetAt -le [DateTimeOffset]::Now) { $p = 0; $resetAt = $null }   # window already reset
+        }
+        $pct = [int][math]::Round($p)
+        $c = if ($pct -gt 70) { $HOT } elseif ($pct -gt 50) { $WARN } else { $ORANGE }
+        $f = [int][math]::Round($p / 100 * $BAR_WIDTH)
+        $L_week = Get-Str 0xC8FC,0xAC04                 # "weekly"
+        $L_reset = Get-Str 0xCD08,0xAE30,0xD654         # "reset"
+        $weekLine = "$DIM$L_week$R $c$($BAR_FULL * $f)$R$e[2m$ORANGE$($BAR_EMPTY * ($BAR_WIDTH - $f))$R $c$pct%$R"
+        if ($resetAt) {
+            $days = Get-Str 0xC77C,0xC6D4,0xD654,0xC218,0xBAA9,0xAE08,0xD1A0   # Sunday to Saturday
+            $when = "$($resetAt.Month)/$($resetAt.Day)($($days[[int]$resetAt.DayOfWeek])) $($resetAt.ToString('HH:mm'))"
+            $weekLine += " $DIM|$R $DIM$L_reset$R $ORANGE$when$R"
+        }
+    }
+} catch { $weekLine = '' }
+
+$out = $parts -join " $DIM|$R "
+if ($weekLine) { $out += "`n$weekLine" }
+[Console]::Out.Write($out)
